@@ -186,7 +186,7 @@ fn log_pill_shown(window: &tauri::WebviewWindow) {
 ///
 /// The hide path parks the window at (-10_000, -10_000) and toggles
 /// `ignore_cursor_events(true)` so invisible click targets don't leak; we
-/// undo both here. Mirrors the logic the hotkey_monitor's
+/// undo both here. Linux only hides (see the `dictate:hide` listener). Mirrors the logic the hotkey_monitor's
 /// `Effect::StartRecording` path runs, minus the focus snapshot — this is
 /// for agent-initiated speech, not dictation, so there's no focused text
 /// field to paste into.
@@ -2018,6 +2018,15 @@ pub fn run() {
                         // (see show_dictate_window).
                         #[cfg(not(target_os = "linux"))]
                         let _ = window.set_ignore_cursor_events(true);
+                        // Not on Linux: there `hide()` unmaps the X11 window,
+                        // which leaves no click target, and a window parked
+                        // off-screen while hidden never came back. On KDE
+                        // Plasma (X11 under XWayland) the move to top-centre
+                        // made before the next show did not take effect, so
+                        // every pill after the first sat at (-10000, -10000)
+                        // (GB4, 2026-11-28; a move made while hidden from an
+                        // on-screen position does take effect).
+                        #[cfg(not(target_os = "linux"))]
                         let _ = window.set_position(PhysicalPosition::new(-10_000, -10_000));
                         let _ = window.hide();
                         dictation_log::log("[rust] pill hidden");

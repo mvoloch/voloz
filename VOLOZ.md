@@ -7,7 +7,7 @@ dictation (hotkey → speak → polished text pasted anywhere) without Wispr's
 cost or weekly word cap, usable across Windows, Linux and Android, with the
 user choosing cloud APIs or local models.
 
-_Last updated: 2026-11-09 (`light`: refinement in pieces for long transcripts, Portuguese crutch words removed, mid-message "tá bom?" no longer ends the text; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
+_Last updated: 2026-11-28 (`light`: the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
 
 ## Where things are
 
@@ -1258,6 +1258,36 @@ The same night the owner's XPS moved transcription to OpenAI
 gpt-transcribe got far more right (DRE, SG&A, LTL, Oaktree, customer
 service), though it can miss by writing a fluent sentence that says
 something else ("se tá tudo errado" for "se não sai tudo errado").
+
+## The pill came back off-screen on Linux (`light`, 2026-11-28)
+
+On GB4 (KDE Plasma 6.6, the app on X11 under XWayland, installed 0.8.23)
+the owner saw the pill only while Voloz was in front. dictation.log since
+2026-11-04: every pill shown after a `pill hidden` in the same process was
+at (-10000, -10000), 12 of 12; the ones on screen were all the first after
+a launch. Closing the main window was a coincidence (it usually follows
+the first dictation). Cause: the `dictate:hide` listener parks the window
+at (-10000, -10000) before hiding it (a macOS workaround for an invisible
+click target), and on X11 with KWin the move back to top-centre made
+before the next show did not take effect. Reproduced outside Voloz with a
+GTK 3.24 window of the same type (notification, no focus): park + hide,
+then move to (1230, 0) or (1231, 0) + show stayed at (-10000, -10000) by
+`xwininfo`; hide only came back at (1230, 0); a move made while hidden
+from an on-screen place (a monitor change) took effect. Why GTK/KWin drop
+that one move is not known. Fix: on Linux the listener only hides (an
+unmapped X11 window takes no clicks); macOS and Windows unchanged.
+
+The `pill shown at` line reads tao's cached position (filled by configure
+events that arrive after the show), so it is not proof of where the pill
+is: `xwininfo -root -tree | grep "Voloz Dictate"` is.
+
+Tested on GB4 2026-11-28 (11:35-11:36 São Paulo), a local release build
+of `light` + this fix, started with `--autostart` (no main window), three
+dictations in a row into another app: `xwininfo` had the pill at (1230, 0)
+and viewable on every show and still at (1230, 0) after each hide; three
+`paste ok`; the owner saw the pill all three times. Gate: Linux `cargo
+check` 0 warnings before and after; Windows clippy the same 18 warning
+lines (the change is Linux-only). Not in an installed build yet; not tested on GNOME or with XWayland absent.
 
 ## Developing on GB4
 

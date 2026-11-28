@@ -651,7 +651,8 @@ fn apply_effect(app: &AppHandle, bindings: &Bindings, effect: Effect) {
                 // `current_monitor()` returns None when the window is off
                 // any display (our hide handler parks it at -10_000, -10_000
                 // precisely so it never intercepts clicks), so fall back to
-                // the primary monitor for the reposition.
+                // the primary monitor for the reposition. Linux is never
+                // parked, only hidden (see the `dictate:hide` listener).
                 let monitor = window
                     .current_monitor()
                     .ok()
