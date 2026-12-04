@@ -7,7 +7,7 @@ dictation (hotkey → speak → polished text pasted anywhere) without Wispr's
 cost or weekly word cap, usable across Windows, Linux and Android, with the
 user choosing cloud APIs or local models.
 
-_Last updated: 2026-12-04 (`light`: "Starting…" / "Ready to talk" on the pill committed; Lite 0.8.29). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
+_Last updated: 2026-12-04 (Lite 0.8.29: "Starting…" / "Ready to talk" on the pill, installed on the XPS and GB4). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
 
 ## Where things are
 
@@ -1330,6 +1330,38 @@ warm, `first sample at -300 ms (warm mic)` and `ready to talk (1 ms)` with no
 to talk (912 ms)`, transcribed, refined and `paste ok`; he saw "Starting…"
 and then "Ready to talk". On GB4 a cold microphone takes 0.7–0.9 s to its
 first sound.
+
+Shipped as Lite 0.8.29 (2026-12-04): `e9a938b` (this change) and
+`7fdf2b5` (version) on `light`, after `190f634` (the Linux off-screen
+pill); tag `lite-v0.8.29`, Actions run 47432626081 (Windows and Linux
+green), draft release `lite-v0.8.29`, not published. Gate on the XPS
+(bun): 51 tests pass, `tsc` clean, `biome check` the same 101 errors / 74
+warnings / 7 infos as `190f634`. `lite/pill-cue` and 0.8.27 are superseded.
+
+- **XPS** (Windows, from 0.8.27): installer SHA-256 checked against the
+  release, database copied, `Voloz_0.8.29_x64-setup.exe /S` (per user,
+  `%LOCALAPPDATA%\Voloz`), relaunched through Explorer with `--autostart`.
+  The owner's cold dictation at 19:05 São Paulo: `pill: starting (0 ms)`,
+  `first sample at +384 ms (cold mic)`, `pill: ready to talk (395 ms)`; a
+  warm one 16 s later, `ready to talk (1 ms)` and `paste ok`. He saw
+  "Starting…" and then "Ready to talk". First time the cue ran on Windows.
+- **GB4** (Linux, from 0.8.23, so it also gets 0.8.24–0.8.26 and the
+  off-screen fix): `.deb` SHA-256 checked, database copied, `apt-get
+  install` of the `.deb`, `systemctl --user restart
+  app-Voloz@autostart.service`. The owner was away, so a uinput keyboard
+  (created before the app starts) with the screen locked: a 1.0 s press
+  ended before a cold microphone opened (+1476 ms): "Starting…" only, no
+  "Ready to talk", nothing sent, as designed. After a restart, a 3.5 s
+  press: `pill: starting (0 ms)`, `first sample at +327 ms (cold mic)`,
+  `pill: ready to talk (374 ms)`, transcribed, refined, `paste ok`;
+  `xwininfo` had the pill at (1230, 0) throughout (the `pill shown at (0,
+  0)` log line is tao's cached position, see above). The owner has not seen
+  the installed build on GB4 yet.
+- Rollback: XPS `Voloz_0.8.27_x64-setup.exe` (draft `lite-v0.8.27`), GB4
+  `Voloz_0.8.23_amd64.deb` (release `lite-v0.8.23`); both downloaded and
+  hash-checked on their machine, the way back not tested. Database copies
+  in `%LOCALAPPDATA%\Voloz-backups\2026-12-04` (XPS) and
+  `~/voloz-backups/2026-12-04` (GB4).
 
 ## Developing on GB4
 
