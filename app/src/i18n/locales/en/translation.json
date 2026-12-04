@@ -120,6 +120,8 @@
     "pill": {
       "recording": "Recording",
       "handsFree": "Hands Free",
+      "starting": "Starting…",
+      "readyToTalk": "Ready to talk",
       "transcribing": "Transcribing",
       "refining": "Refining",
       "speaking": "Speaking",

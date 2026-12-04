@@ -7,7 +7,7 @@ dictation (hotkey → speak → polished text pasted anywhere) without Wispr's
 cost or weekly word cap, usable across Windows, Linux and Android, with the
 user choosing cloud APIs or local models.
 
-_Last updated: 2026-11-28 (`light`: the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
+_Last updated: 2026-12-04 (`light`: "Starting…" / "Ready to talk" on the pill committed; Lite 0.8.29). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
 
 ## Where things are
 
@@ -1288,6 +1288,48 @@ and viewable on every show and still at (1230, 0) after each hide; three
 `paste ok`; the owner saw the pill all three times. Gate: Linux `cargo
 check` 0 warnings before and after; Windows clippy the same 18 warning
 lines (the change is Linux-only). Not in an installed build yet; not tested on GNOME or with XWayland absent.
+
+## "Starting…" and "Ready to talk" on the pill (`light`, 2026-11-28, Lite 0.8.29)
+
+The owner speaks as soon as the pill appears; on a cold start (microphone
+closed: first dictation after launch, or more than `MIC_WARM_MS`, 3 min,
+since the last) the first sound arrives a fraction of a second to over a
+second later, and what was said before it is lost. A first version
+(`6208c0a`, branch `lite/pill-cue`, shipped only as Lite 0.8.27 on the XPS,
+2026-11-27, never merged into `light`) said "Starting…" only if no sound
+had come 400 ms after the press, then "Speak now". The owner never saw it:
+the cold start he tested on the XPS gave sound at 0.35 s, and by that
+session's count only 4 of 23 cold starts since 2026-11-24 took over 400 ms.
+GB4 runs 0.8.23, which has neither version.
+
+Now (`app/src/lib/hooks/startCue.ts`, wired as in `6208c0a`):
+
+- Cold start: "Starting…" with a spinner in place of the red dot from the
+  key press, whatever the delay; "Ready to talk" the moment the first block
+  arrives (`MicTake.onFirstBlock`, the same instant as the `first sample at
+  +N ms` log line), for `READY_CUE_MS` (1.2 s), then "Recording" (or "Hands
+  Free").
+- Warm microphone (`isMicWarm()` in `micCapture.ts`, the same test
+  `startMicTake` makes): no "Starting…"; "Ready to talk" at once.
+- "Ready to talk" never shows before the first sound. Log lines: `pill:
+  starting (N ms after the request)` and `pill: ready to talk (N ms after the
+  request)`; the order of the lines (`first sample` before `ready to talk`)
+  is the proof, not the two numbers (different clock origins).
+- English only, like the rest of the pill. 1.2 s is a design choice.
+
+Tests: `app/tests/startCue.test.ts`, 8 (run on GB4 with Node and a
+`bun:test` shim, since GB4 has no bun). The XPS gets this only with a new
+Windows build.
+
+Tested on GB4 2026-11-28, a local release build of `light` with this change
+(not installed). A uinput test keyboard: cold, `pill: starting (0 ms)`, then
+`first sample at +734 ms (cold mic)`, then `pill: ready to talk (782 ms)`;
+warm, `first sample at -300 ms (warm mic)` and `ready to talk (1 ms)` with no
+"starting". Then the owner on a real cold dictation (13:29 São Paulo):
+`pill: starting (0 ms)`, `first sample at +862 ms (cold mic)`, `pill: ready
+to talk (912 ms)`, transcribed, refined and `paste ok`; he saw "Starting…"
+and then "Ready to talk". On GB4 a cold microphone takes 0.7–0.9 s to its
+first sound.
 
 ## Developing on GB4
 
