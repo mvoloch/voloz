@@ -1363,6 +1363,61 @@ warnings / 7 infos as `190f634`. `lite/pill-cue` and 0.8.27 are superseded.
   in `%LOCALAPPDATA%\Voloz-backups\2026-12-04` (XPS) and
   `~/voloz-backups/2026-12-04` (GB4).
 
+## Hotkey never armed after login (`light`, 2026-12-09, Lite 0.8.30)
+
+On GB4 (0.8.29), after the 17:38 boot of 2026-12-09 (São Paulo), the
+hotkey did nothing. `dictation.log` stopped at `no main window: server
+ready`, with no `enable_hotkey` line, and the server logged no request from
+the dictate window. On the 2026-12-07 boot the same window asked
+`/settings/captures` and `/capture/readiness` one second after the server
+came up, and the hotkey armed. A restart of the app fixed it, which made it
+a race at launch.
+
+Cause, measured: `ArmHotkeyOnce` waits for those two queries. The dictate
+window is a hidden webview, so `document.visibilityState` is `hidden` and
+React Query's `focusManager.isFocused()` is false. React Query holds a
+failed query's retry (`retry: 1`) until the page counts as focused, which
+never happens in this window, so the query stayed `pending/paused`
+forever. The readiness poll (every 5 s while not ready) is skipped for the
+same reason. Timers do run in the hidden window (instrumented build: a
+500 ms timeout and a 2 s interval fired on time).
+
+Repro (`scratch` harness, not in the repo): a proxy on 17493 that answers
+`/health` but returns 503 for everything else during the first N seconds,
+then forwards to a real server on 17494; the app reuses a running server,
+so it arms against the proxy. 0.8.29 as installed: with N = 4 s and N = 15 s
+it sent one request each to `/settings/captures` and `/capture/readiness`,
+got 503, never asked again, never armed — the same log as the real boot.
+
+Fix:
+
+- `App.tsx`: in the dictate view only (`?view=dictate`),
+  `focusManager.setFocused(true)` at import, so retries and polls run while
+  the window is hidden. It sits in `App.tsx` because the Tauri build's entry
+  is `tauri/src/main.tsx`, not `app/src/main.tsx`; both render `App`. The
+  main window keeps the normal behaviour.
+- `BootWithoutMainWindow.tsx`: after the server is ready, `resetQueries`
+  for both keys, so arming does not join an attempt that failed before the
+  server was up; while arming has no answer, refetch any of the two that
+  ended in error every 2 s (`ARMING_RETRY_MS`), with one log line `no main
+  window: server not answering yet, asking again`.
+
+Tested on GB4 with a local release build (`tauri build --no-bundle`,
+lite config, not installed): N = 4 s, requests every second, `enable_hotkey`
+0.6 s after the first 200; N = 15 s, the same, armed at 15.5 s; a normal
+start (own server, sidecar linked to `/usr/bin/voicebox-server`, placeholder
+restored after) armed as before. `tsc` clean; `biome lint` 32 errors / 74
+warnings / 7 infos on GB4, the same as before the change; the two `biome
+check` findings in the touched files (import order in `App.tsx`, formatting
+in `useSettings.ts`) were there before. The bun suite was not run (no bun on
+GB4); none of its files changed. Not tested: a real dictation with this
+build, Windows.
+
+Why it showed up now is not proven. Before 0.8.29 the Linux pill was parked
+off-screen instead of hidden (`190f634`), which may have kept the webview
+visible to React Query (not checked). Whether the XPS can hit the same race
+was not checked either; the fix applies to every platform.
+
 ## Developing on GB4
 
 ```bash

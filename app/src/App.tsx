@@ -1,3 +1,4 @@
+import { focusManager } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -23,6 +24,17 @@ import {
 function isDictateView(): boolean {
   if (typeof window === 'undefined') return false;
   return new URLSearchParams(window.location.search).get('view') === 'dictate';
+}
+
+// The dictate window is a webview that stays hidden and never takes focus,
+// yet it must keep talking to the server. React Query holds a failed query's
+// retry until the page is visible, and this page never is: a request that
+// failed because the server was still starting at login waited forever, so
+// the hotkey was never armed. Tell React Query this window always counts as
+// focused (set here, at import, so it holds for every entry point that
+// renders App). The main window keeps the normal behaviour.
+if (isDictateView()) {
+  focusManager.setFocused(true);
 }
 
 /**

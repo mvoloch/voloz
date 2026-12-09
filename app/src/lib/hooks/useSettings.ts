@@ -9,7 +9,7 @@ import type {
   GenerationSettingsUpdate,
 } from '@/lib/api/types';
 
-const CAPTURE_SETTINGS_KEY = ['settings', 'captures'] as const;
+export const CAPTURE_SETTINGS_KEY = ['settings', 'captures'] as const;
 const GENERATION_SETTINGS_KEY = ['settings', 'generation'] as const;
 
 /**
