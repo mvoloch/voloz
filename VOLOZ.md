@@ -1418,6 +1418,32 @@ off-screen instead of hidden (`190f634`), which may have kept the webview
 visible to React Query (not checked). Whether the XPS can hit the same race
 was not checked either; the fix applies to every platform.
 
+Shipped as Lite 0.8.30 (2026-12-09): `61cfb90` (this change) and `85af107`
+(version) on `light`, pushed without force; tag `lite-v0.8.30`, Actions run
+48407542089 (green, 18:18–18:48 São Paulo), draft release `lite-v0.8.30`, not
+published. Drafts carry no asset digest, so the downloads were checked by
+size against the release (all equal) and the XPS copy by SHA-256 against the
+one GB4 downloaded.
+
+- **GB4** (from 0.8.29): database copied and hash-checked to
+  `~/voloz-backups/2026-12-09/db-before-0.8.30`, `apt-get install` of the
+  `.deb`, relaunched with `systemctl --user restart
+  app-Voloz@autostart.service` at 18:49: `server ready`, then
+  `enable_hotkey` 0.6 s later.
+- **XPS** (from 0.8.29, over SSH from GB4): installer sent over Tailscale
+  (`scp` is refused by the XPS), SHA-256 equal; app stopped; database copied
+  and hash-checked to `%LOCALAPPDATA%\Voloz-backups\2026-12-09\db-before-0.8.30`;
+  `Voloz_0.8.30_x64-setup.exe /S` (exit 0, `voloz.exe` 0.8.30); relaunched in
+  the desktop session (session 1) through a temporary scheduled task, removed
+  right after. At 18:50: `server ready` (8.3 s after the start), `enable_hotkey`,
+  `keys are reaching Voloz`.
+- Not done: a dictation by the owner on either machine, and a real reboot of
+  GB4 with 0.8.30.
+- Rollback: GB4 `~/voloz-backups/2026-12-09/rollback-0.8.29/Voloz_0.8.29_amd64.deb`
+  (binaries equal to the installed 0.8.29 by `dpkg` md5sums); XPS
+  `%LOCALAPPDATA%\Voloz-backups\2026-12-09\rollback-0.8.29\Voloz_0.8.29_x64-setup.exe`
+  (SHA-256 equal to the one installed on 2026-12-04). The way back was not tested.
+
 ## Developing on GB4
 
 ```bash
