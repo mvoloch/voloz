@@ -7,7 +7,7 @@ dictation (hotkey → speak → polished text pasted anywhere) without Wispr's
 cost or weekly word cap, usable across Windows, Linux and Android, with the
 user choosing cloud APIs or local models.
 
-_Last updated: 2026-12-29 (`lite/stuck-keys`: stuck keys and overlapping recordings, not released). Before that 2026-12-04 (Lite 0.8.29: "Starting…" / "Ready to talk" on the pill, installed on the XPS and GB4). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
+_Last updated: 2026-12-29 (Lite 0.8.31: stuck keys and overlapping recordings, installed on the XPS and GB4; Defender had quarantined 0.8.30 on the XPS). Before that 2026-12-04 (Lite 0.8.29: "Starting…" / "Ready to talk" on the pill, installed on the XPS and GB4). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
 
 ## Where things are
 
@@ -1444,7 +1444,7 @@ one GB4 downloaded.
   `%LOCALAPPDATA%\Voloz-backups\2026-12-09\rollback-0.8.29\Voloz_0.8.29_x64-setup.exe`
   (SHA-256 equal to the one installed on 2026-12-04). The way back was not tested.
 
-## Stuck keys and overlapping recordings (`lite/stuck-keys`, 2026-12-29)
+## Stuck keys and overlapping recordings (`light`, 2026-12-29, Lite 0.8.31)
 
 On the XPS (0.8.30) the shortcut fired with Ctrl alone, sometimes did
 nothing, sometimes recorded without a pill, and sometimes did not paste.
@@ -1504,8 +1504,9 @@ Fix, in the keyboard (`chord_matcher.rs`, `hotkey_monitor.rs`, `main.rs`):
 
 Checks: `cargo test` on Linux (33 + 1 pass); the matcher's tests fail with the
 key check, the 500 ms, the repeat rule or the wait after hands-free removed.
-`cargo clippy` for Windows has no warning in the new file. **None of this
-has run on Windows yet.** To confirm there: Win then Ctrl, Ctrl then Win,
+`cargo clippy` for Windows has no warning in the new file. On the
+XPS a push-to-talk held for 56.9 s was not cut, transcribed and logged as
+pasted (2026-12-29 14:07). Still to confirm there: Win then Ctrl, Ctrl then Win,
 hands-free on and off with quick taps, and Ctrl alone after Win+L and unlock.
 Known limit: if another program's keyboard hook swallows a chord key, Windows
 reads it as up, and it is dropped at the next press or repeat of another key
@@ -1522,6 +1523,36 @@ branch passes all 15. `tsc` clean, `biome lint app/src` the same as
 before (19 / 70 / 2). The bun suite was not run (no bun on GB4).
 
 Not explained: a paste logged as `paste ok` that the user did not see land.
+
+Shipped as Lite 0.8.31 (2026-12-29): `bd5177f` (this change) and `e1b3e7e`
+(version) on `light`; tag `lite-v0.8.31`, Actions run 52568742219 (green),
+draft release, not published.
+
+- **XPS**: installer SHA-256 equal to the copy GB4 downloaded; database copied
+  to `%LOCALAPPDATA%\Voloz-backups\2026-12-29\db-before-0.8.31`; `/S` exit 0;
+  relaunched at 14:06.
+- **GB4**: database copied to `~/voloz-backups/2026-12-29/db-before-0.8.31`;
+  `.deb` installed and the service restarted at 14:22; `enable_hotkey` logged.
+  No dictation on it yet.
+- Rollback: the installers of the `lite-v0.8.30` draft. The way back was not
+  tested, and on Windows Defender may quarantine that version again.
+
+### Defender quarantined 0.8.30 on the XPS
+
+On 2026-12-29 at 13:16 (São Paulo) Defender removed `voloz.exe`, its shortcuts
+and its `Run` and `Uninstall` keys as `Trojan:Win32/Bearfoos.A!ml`; it had
+detected the file at 13:14, when a script read its version. The SHA-1 in
+Defender's log (`fd9da229...`) is that of the `voloz.exe` in the CI installer,
+so the file was not altered. A false positive is inferred (a machine-learning
+name, an unsigned app that hooks the keyboard and sends keys), not confirmed by
+Microsoft.
+
+0.8.31 was scanned on the XPS before and after installing: no threats. No
+exclusion was added. It can happen again: when Voloz vanishes from a Windows
+PC, look at Defender's protection history first. The app does not put its login
+entry back (`.autostart-default-applied` already exists), so the `Run` value
+was written by hand. What would address it: signing the installers, and
+reporting the false positive to Microsoft.
 
 ## Developing on GB4
 
