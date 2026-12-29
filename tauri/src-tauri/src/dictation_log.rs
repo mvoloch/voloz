@@ -4,8 +4,9 @@
 //! `<app data>/logs` (`%APPDATA%\io.github.mvoloch.voloz\logs` on Windows).
 //!
 //! Lines say what happened — chord events, the events sent to the pill, the
-//! recorder's state, upload and paste results — never transcript text, keys
-//! or window titles. The webview writes through the `dictation_log` command.
+//! recorder's state, upload and paste results — never transcript text or
+//! window titles. Only registered shortcut keys with a lost release are
+//! named. The webview writes through the `dictation_log` command.
 
 use std::fs::OpenOptions;
 use std::io::Write;

@@ -6,6 +6,8 @@ mod audio_capture;
 mod audio_output;
 #[cfg(desktop)]
 mod autostart;
+#[cfg(desktop)]
+mod chord_matcher;
 mod clipboard;
 mod dictation_log;
 mod focus_capture;
@@ -1438,7 +1440,7 @@ fn enable_hotkey(
 }
 
 /// Quiet the global hotkey. Tears down the `ChordMatcher` (which stops
-/// keytap's chord worker and closes the OS event tap) but keeps the
+/// the chord worker and closes the OS event tap) but keeps the
 /// `HotkeyMonitor` handle around so a subsequent `enable_hotkey` re-arms
 /// without re-prompting for Input Monitoring permission.
 #[cfg(desktop)]
@@ -1480,7 +1482,7 @@ fn update_chord_bindings(
 /// Forget the chord state of the running `HotkeyMonitor`. Called by the
 /// dictate window when a recording ended without a chord (the pill's stop
 /// button, the length cap): a hands-free toggle would otherwise stay on in
-/// keytap and swallow the next push-to-talk press.
+/// the matcher and swallow the next push-to-talk press.
 #[cfg(desktop)]
 #[command]
 fn reset_hotkey_state(state: State<'_, HotkeyState>) -> Result<(), String> {
@@ -2013,6 +2015,11 @@ pub fn run() {
                 // user sees and interacts with nothing.
                 let handle_for_hide = app.handle().clone();
                 app.handle().listen("dictate:hide", move |_event| {
+                    // The previous cycle's fade can finish after a new chord starts.
+                    if hotkey_monitor::pill_wanted() {
+                        dictation_log::log("[rust] pill hide ignored: a dictation is in progress");
+                        return;
+                    }
                     if let Some(window) = handle_for_hide.get_webview_window(DICTATE_WINDOW_LABEL) {
                         // Skip on Linux: aborts if the window was never realized
                         // (see show_dictate_window).
@@ -2030,6 +2037,10 @@ pub fn run() {
                         let _ = window.set_position(PhysicalPosition::new(-10_000, -10_000));
                         let _ = window.hide();
                         dictation_log::log("[rust] pill hidden");
+                        // A start could also have raced the window operations above.
+                        if hotkey_monitor::pill_wanted() {
+                            show_dictate_window(&handle_for_hide);
+                        }
                     }
                 });
 

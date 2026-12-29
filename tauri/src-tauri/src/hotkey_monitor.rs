@@ -1,16 +1,14 @@
 //! Global hotkey → dictation effect bridge.
 //!
-//! Thin adapter from `keytap::chord::ChordMatcher` to Tauri events. keytap
-//! owns the OS event tap + the chord state machine (Momentary vs Toggle,
-//! longest-match resolution, sticky-toggle semantics); this module's only
-//! job is:
+//! keytap supplies raw OS events. [`ChordMatcher`] reconciles held keys
+//! and resolves momentary and toggle chords. This module's job is:
 //!
-//!   1. Build a `ChordMatcher` from the user's saved PTT + Toggle chords.
+//!   1. Build a `ChordMatcher` from the user's saved bindings.
 //!   2. Translate `ChordEvent` → voicebox's [`Effect`] on a dispatcher
 //!      thread.
 //!   3. Fan [`Effect`]s out into Tauri events + dictate-window show/hide.
 //!
-//! The [`Effect::RestartRecording`] signal is emitted when keytap fires
+//! The [`Effect::RestartRecording`] signal is emitted when the matcher fires
 //! `End(PTT)` and `Start(Toggle)` with the *same* [`Instant`] — which
 //! happens when the held set upgrades from a shorter chord to a longer
 //! superset in a single event (the classic PTT→hands-free transition).
@@ -23,7 +21,7 @@
 //! was held without starting a dictation.
 //!
 //! The chord in progress is tracked here too ([`ChordState`]), not only in
-//! keytap: rebuilding the matcher drops keytap's state, and with it the
+//! the matcher: rebuilding the matcher drops its state, and with it the
 //! release of a chord still held. A rebuild while a chord is in progress
 //! ends that dictation with a stop; on Windows a push-to-talk release
 //! that never arrives is caught by polling the keys ([`watch_release`]).
@@ -40,10 +38,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use keytap::chord::{Chord, ChordEvent, ChordMatcher};
+use keytap::chord::{Chord, ChordEvent, ChordMode};
 use keytap::{EventKind, Key, RecvTimeoutError, Tap};
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::chord_matcher::{physically_down, reconcile, ChordMatcher};
 use crate::dictation_log;
 use crate::focus_capture;
 use crate::DICTATE_WINDOW_LABEL;
@@ -116,7 +115,7 @@ impl HotkeyMonitor {
     }
 
     /// Swap in a fresh set of chord bindings. Tears down the existing
-    /// `ChordMatcher` (which stops keytap's chord worker thread and
+    /// `ChordMatcher` (which stops the chord worker thread and
     /// closes the OS tap) and spawns a new one. No-op for the "all
     /// empty" case so "disable hotkey" doesn't keep a tap running for
     /// no reason, and when the bindings are the ones already armed: the
@@ -125,7 +124,7 @@ impl HotkeyMonitor {
     /// A rebuild while a chord is in progress ends that dictation with a
     /// stop. The new matcher never saw the chord pressed, so it would
     /// ignore its release (and a hands-free chord pressed again would start
-    /// a second dictation instead of stopping this one); keytap can't be
+    /// a second dictation instead of stopping this one); the matcher can't be
     /// handed the keys already held.
     pub fn update_bindings(&mut self, bindings: Bindings, caller: &str) {
         let in_progress = active_chord();
@@ -153,8 +152,8 @@ impl HotkeyMonitor {
     }
 
     /// Rebuild the matcher with the current bindings, dropping any chord
-    /// state keytap holds. A hands-free (Toggle) chord stays active in
-    /// keytap until it is pressed again, and suppresses push-to-talk
+    /// state it holds. A hands-free (Toggle) chord stays active in
+    /// the matcher until it is pressed again, and suppresses push-to-talk
     /// meanwhile — so a recording stopped another way (the pill's stop
     /// button, the length cap) would leave the next push-to-talk press
     /// ignored. The recording has already ended, so the chord in progress
@@ -175,7 +174,7 @@ impl HotkeyMonitor {
         // Tear down any existing matcher + dispatcher first. The
         // dispatcher sees the shutdown flag on its next recv_timeout
         // (≤100ms) and returns; joining waits for that. Dropping the
-        // ChordMatcher stops keytap's chord-worker thread and the
+        // ChordMatcher stops the chord worker thread and the
         // underlying Tap.
         if let Some(active) = self.active.take() {
             active.shutdown.store(true, Ordering::Relaxed);
@@ -238,6 +237,33 @@ pub fn set_dictation_recording(recording: bool) {
     DICTATION_RECORDING.store(recording, Ordering::Relaxed);
 }
 
+/// A new chord can precede the webview's recording notification.
+pub fn pill_wanted() -> bool {
+    active_chord().is_some() || DICTATION_RECORDING.load(Ordering::Relaxed)
+}
+
+fn watch_press(
+    held: &mut HashSet<Key>,
+    armed: &[(ChordAction, HashSet<Key>)],
+    kind: EventKind,
+    down: impl Fn(Key) -> bool,
+) -> Option<Key> {
+    match kind {
+        EventKind::KeyDown(key) | EventKind::KeyRepeat(key) => {
+            // Only the matcher logs drops. The two taps see the same keys.
+            reconcile(held, key, down);
+            if key != Key::Escape && !armed.iter().any(|(_, keys)| keys.contains(&key)) {
+                return None;
+            }
+            (held.insert(key) || matches!(kind, EventKind::KeyDown(_))).then_some(key)
+        }
+        EventKind::KeyUp(key) => {
+            held.remove(&key);
+            None
+        }
+    }
+}
+
 /// The chords the matcher was last built with, for [`EscapeWatcher`] to
 /// notice a chord held without a dictation starting.
 static ARMED: Mutex<Vec<(ChordAction, HashSet<Key>)>> = Mutex::new(Vec::new());
@@ -252,7 +278,7 @@ fn set_armed(bindings: &Bindings) {
 }
 
 /// How long after a chord's keys are all down its start may take before
-/// dictation.log says it never came. keytap's start normally arrives
+/// dictation.log says it never came. The matcher's start normally arrives
 /// within milliseconds.
 const MISSED_CHORD_GRACE: Duration = Duration::from_millis(500);
 
@@ -327,34 +353,29 @@ impl EscapeWatcher {
                                     started.elapsed().as_secs()
                                 ));
                             }
-                            match event.kind {
-                                EventKind::KeyDown(key) => {
-                                    if key == Key::Escape
-                                        && DICTATION_RECORDING.load(Ordering::Relaxed)
-                                    {
-                                        stop_on_escape(&app);
-                                    }
-                                    held.insert(key);
-                                    let (idle, generation) = {
-                                        let state = chord_state();
-                                        (state.action.is_none(), state.generation)
-                                    };
-                                    // While a chord runs (hands-free above
-                                    // all), keytap ignores the others.
-                                    if idle {
-                                        let armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
-                                        if let Some(action) = completed_chord(&armed, &held, key) {
-                                            pending = Some((Instant::now(), action, generation));
-                                        }
+                            let press = {
+                                let armed = ARMED.lock().unwrap_or_else(|e| e.into_inner());
+                                watch_press(&mut held, &armed, event.kind, physically_down)
+                                    .map(|key| (key, completed_chord(&armed, &held, key)))
+                            };
+                            if let Some((key, action)) = press {
+                                if key == Key::Escape && DICTATION_RECORDING.load(Ordering::Relaxed) {
+                                    stop_on_escape(&app);
+                                }
+                                if let Some(action) = action {
+                                    let state = chord_state();
+                                    if state.action.is_none() {
+                                        pending = Some((Instant::now(), action, state.generation));
                                     }
                                 }
-                                EventKind::KeyUp(key) => {
-                                    held.remove(&key);
-                                }
-                                EventKind::KeyRepeat(_) => {}
                             }
                         }
-                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Timeout) => {
+                            // Esc may be the very next key after its lost release.
+                            if held.contains(&Key::Escape) && !physically_down(Key::Escape) {
+                                held.remove(&Key::Escape);
+                            }
+                        }
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                     if let Some((at, action, generation)) = pending {
@@ -395,7 +416,7 @@ fn stop_on_escape(app: &AppHandle) {
 }
 
 /// Stop the dictation like a chord release would. `source` tells the pill
-/// it was not a chord, so it resets the chord state left in keytap (a
+/// it was not a chord, so it resets the chord state left in the matcher (a
 /// hands-free toggle still on, or keys it still thinks are held).
 fn send_stop(app: &AppHandle, source: &str) -> bool {
     match app.get_webview_window(DICTATE_WINDOW_LABEL) {
@@ -412,7 +433,7 @@ fn send_stop(app: &AppHandle, source: &str) -> bool {
 // ========================================================================
 
 /// The chord whose `dictate:start` went out and whose stop hasn't. Kept
-/// across matcher rebuilds, which drop keytap's own state.
+/// across matcher rebuilds, which drop the matcher's own state.
 struct ChordState {
     action: Option<ChordAction>,
     /// Bumped on every start, end and restart, so a [`watch_release`]
@@ -535,35 +556,23 @@ fn watch_release(_app: &AppHandle, _action: ChordAction, _keys: Option<&HashSet<
 // Matcher construction + dispatch
 // ========================================================================
 
-fn build_matcher(bindings: &Bindings) -> Result<ChordMatcher<ChordAction>, keytap::Error> {
-    let mut builder = ChordMatcher::builder();
-    if let Some(keys) = bindings.get(&ChordAction::PushToTalk) {
-        if !keys.is_empty() {
-            builder = builder.add(
-                ChordAction::PushToTalk,
-                Chord::of(keys.iter().copied()),
-            );
+fn build_matcher(bindings: &Bindings) -> Result<ChordMatcher, keytap::Error> {
+    let mut registered = Vec::new();
+    for (action, mode) in [
+        (ChordAction::PushToTalk, ChordMode::Momentary),
+        (ChordAction::ToggleToTalk, ChordMode::Toggle),
+        (ChordAction::Command, ChordMode::Momentary),
+    ] {
+        if let Some(keys) = bindings.get(&action).filter(|keys| !keys.is_empty()) {
+            registered.push((action, Chord::of(keys.iter().copied()), mode));
         }
     }
-    if let Some(keys) = bindings.get(&ChordAction::ToggleToTalk) {
-        if !keys.is_empty() {
-            builder = builder.add_toggle(
-                ChordAction::ToggleToTalk,
-                Chord::of(keys.iter().copied()),
-            );
-        }
-    }
-    if let Some(keys) = bindings.get(&ChordAction::Command) {
-        if !keys.is_empty() {
-            builder = builder.add(ChordAction::Command, Chord::of(keys.iter().copied()));
-        }
-    }
-    builder.build()
+    ChordMatcher::new(registered)
 }
 
 fn dispatcher_loop(
     app: AppHandle,
-    matcher: ChordMatcher<ChordAction>,
+    matcher: ChordMatcher,
     bindings: Bindings,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -582,7 +591,7 @@ fn dispatcher_loop(
 /// pair.
 fn process_event(
     app: &AppHandle,
-    matcher: &ChordMatcher<ChordAction>,
+    matcher: &ChordMatcher,
     bindings: &Bindings,
     event: ChordEvent<ChordAction>,
 ) {
@@ -591,11 +600,11 @@ fn process_event(
             apply_effect(app, bindings, Effect::StartRecording(id));
         }
         ChordEvent::End { id: end_id, time: end_time } => {
-            // Peek for an immediately-following Start. keytap emits
+            // Peek for an immediately-following Start. The matcher emits
             // End+Start atomically (same Instant) when the held set
             // transitions between registered chords — our 5 ms window
             // is well under perceptible latency but far longer than the
-            // channel hop between keytap's chord worker and our
+            // channel hop between the chord worker and our
             // dispatcher.
             match matcher.recv_timeout(Duration::from_millis(5)) {
                 Ok(ChordEvent::Start { id: start_id, time: start_time })
@@ -716,7 +725,9 @@ mod tests {
 
     #[test]
     fn chord_state_follows_the_press_in_progress() {
+        assert!(!pill_wanted());
         let push = begin_chord(ChordAction::PushToTalk);
+        assert!(pill_wanted());
         assert_eq!(active_chord(), Some(ChordAction::PushToTalk));
         // Upgraded to hands-free: the push-to-talk press's release watch is
         // out of date and can no longer end it.
@@ -727,10 +738,44 @@ mod tests {
         assert!(end_chord(None));
         assert_eq!(active_chord(), None);
         assert!(!end_chord(None));
+        assert!(!pill_wanted());
+        set_dictation_recording(true);
+        assert!(pill_wanted());
+        set_dictation_recording(false);
+        assert!(!pill_wanted());
 
         assert!(ends_on_release(ChordAction::PushToTalk));
         assert!(ends_on_release(ChordAction::Command));
         assert!(!ends_on_release(ChordAction::ToggleToTalk));
+    }
+
+    #[test]
+    fn watcher_ignores_stale_keys_and_recognizes_a_fresh_repeat() {
+        use EventKind::{KeyDown, KeyRepeat};
+        use Key::{ControlLeft as Ctrl, MetaLeft as Win};
+        let armed = [(ChordAction::PushToTalk, HashSet::from([Ctrl, Win]))];
+        let mut held = HashSet::new();
+        watch_press(&mut held, &armed, KeyDown(Win), |_| true);
+        let key = watch_press(&mut held, &armed, KeyDown(Ctrl), |_| false).unwrap();
+        assert_eq!(completed_chord(&armed, &held, key), None);
+        let key = watch_press(&mut held, &armed, KeyRepeat(Win), |_| true).unwrap();
+        assert_eq!(completed_chord(&armed, &held, key), Some(ChordAction::PushToTalk));
+        assert_eq!(watch_press(&mut held, &armed, KeyRepeat(Win), |_| true), None);
+    }
+
+    #[test]
+    fn escape_stops_once_per_press_even_after_a_lost_release() {
+        use EventKind::{KeyDown, KeyRepeat, KeyUp};
+        use Key::Escape;
+        let mut held = HashSet::new();
+        let mut press = |kind| watch_press(&mut held, &[], kind, |_| false);
+        assert_eq!(press(KeyDown(Escape)), Some(Escape));
+        assert_eq!(press(KeyRepeat(Escape)), None);
+        assert_eq!(press(KeyDown(Key::A)), None);
+        assert_eq!(press(KeyRepeat(Escape)), Some(Escape));
+        assert_eq!(press(KeyRepeat(Escape)), None);
+        assert_eq!(press(KeyUp(Escape)), None);
+        assert_eq!(press(KeyDown(Escape)), Some(Escape));
     }
 
     #[test]

@@ -7,7 +7,7 @@ dictation (hotkey → speak → polished text pasted anywhere) without Wispr's
 cost or weekly word cap, usable across Windows, Linux and Android, with the
 user choosing cloud APIs or local models.
 
-_Last updated: 2026-12-04 (Lite 0.8.29: "Starting…" / "Ready to talk" on the pill, installed on the XPS and GB4). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
+_Last updated: 2026-12-29 (`lite/stuck-keys`: stuck keys and overlapping recordings, not released). Before that 2026-12-04 (Lite 0.8.29: "Starting…" / "Ready to talk" on the pill, installed on the XPS and GB4). Before that 2026-11-28 (the pill no longer comes back off-screen on Linux). Before that 2026-11-09 (refinement in pieces for long transcripts, Portuguese crutch words removed; Lite 0.8.25, Android 0.3.3). Update this file whenever state or decisions change._
 
 ## Where things are
 
@@ -1443,6 +1443,85 @@ one GB4 downloaded.
   (binaries equal to the installed 0.8.29 by `dpkg` md5sums); XPS
   `%LOCALAPPDATA%\Voloz-backups\2026-12-09\rollback-0.8.29\Voloz_0.8.29_x64-setup.exe`
   (SHA-256 equal to the one installed on 2026-12-04). The way back was not tested.
+
+## Stuck keys and overlapping recordings (`lite/stuck-keys`, 2026-12-29)
+
+On the XPS (0.8.30) the shortcut fired with Ctrl alone, sometimes did
+nothing, sometimes recorded without a pill, and sometimes did not paste.
+`dictation.log` shows five separate defects (times in São Paulo):
+
+1. **Ctrl alone started a dictation** (2026-12-28 22:55-23:18, nine starts of
+   0.0-0.5 s). keytap keeps the held keys from the events it receives. The
+   Windows key's release never arrived, so it stayed held and Ctrl completed
+   the chord. Another session confirmed it that night on the running app: the
+   keyboard read Win as up, a simulated Ctrl tap started a dictation, and a
+   simulated Win release cured it until the next loss. Runs of such starts
+   begin after the computer sleeps; that the release is lost on the lock
+   screen (Win+L) or another secure desktop is inferred.
+2. **Hands-free restarted right after its own stop** (2026-12-28 10:02:08,
+   2026-12-29 12:58:41). After a toggle ends, the chord's keys are still
+   down and the next key event counted as a new press, 8-10 ms later.
+3. **A held stop ended the next recording** (2026-12-28 10:02:08). The stop
+   came while the microphone was opening and was held; the new start was
+   ignored but the held stop still applied. The pill's reset of the chord
+   state hung on a render where `isRecording` looked false, and React had
+   merged the two changes, so Rust kept hands-free on and ignored
+   push-to-talk for 2 h 13 min.
+4. **An earlier recording hid the pill of the next** (2026-12-29 12:58:43):
+   its "too short" notice was painted over the new recording and then hid the
+   window. The microphone stayed open for 148.6 s with no pill.
+5. **The second of two quick dictations was not pasted** (2026-12-26
+   21:01:20, 2026-12-29 13:01:13). The window to paste into was kept per
+   window, not per recording, and the first recording's completion took it.
+
+Fix, in the pill (`useAudioRecording`, `useCaptureRecordingSession`,
+`DictateWindow`):
+
+- What `startRecording` is given (target window, options) travels with that
+  recording to `onRecordingComplete`.
+- `isActive()` / `canStart()` read what is happening now, not the last render.
+- A press while the microphone opens for a press already let go takes that
+  opening over and drops the held stop.
+- `paintPill` is the one way to change the pill besides starting a recording,
+  and refuses while a recording is in progress.
+- The chord state is reset at the moment a recording ends without its chord,
+  and now also when the microphone fails or never opens.
+
+Fix, in the keyboard (`chord_matcher.rs`, `hotkey_monitor.rs`, `main.rs`):
+
+- `chord_matcher.rs` replaces keytap's `ChordMatcher` (its logic, MIT, credited
+  in the file; the raw `Tap` is still keytap's). On each press or repeat the
+  keys believed held are checked with `GetAsyncKeyState` and all those that
+  read as up are dropped together. A drop never starts a chord and never ends
+  hands-free; it does end a push-to-talk whose key is up. Outside Windows
+  nothing is checked, as before.
+- A key pressed or repeated in the last 500 ms is not checked: the check runs
+  a moment after the event, when a quick tap may already be over.
+- A repeat of a dropped key counts as a press: after a lost release keytap
+  reports the next real press as a repeat.
+- After hands-free ends, nothing starts until no chord is held down.
+- Rust ignores the pill's `dictate:hide` while a dictation is on.
+
+Checks: `cargo test` on Linux (33 + 1 pass); the matcher's tests fail with the
+key check, the 500 ms, the repeat rule or the wait after hands-free removed.
+`cargo clippy` for Windows has no warning in the new file. **None of this
+has run on Windows yet.** To confirm there: Win then Ctrl, Ctrl then Win,
+hands-free on and off with quick taps, and Ctrl alone after Win+L and unlock.
+Known limit: if another program's keyboard hook swallows a chord key, Windows
+reads it as up, and it is dropped at the next press or repeat of another key
+once it is 500 ms old. The user sees a push-to-talk that stops by itself after
+half a second, and the log a "dropped ..." line during the hold. Left as is: a
+chord pressed within milliseconds of the pill's reset, right after the
+shortcuts were changed mid-dictation, would be forgotten.
+
+Repro: `/mnt/data/dev/voloz-pill-replay/run.mjs <vite outDir>` on GB4 (not in
+the repo) serves a production build of the dictate view to Chrome with a fake
+microphone and a mock of Tauri, and replays the log's event timings plus twelve
+other sequences. 0.8.30 fails 7 of the 15, including the three incidents; this
+branch passes all 15. `tsc` clean, `biome lint app/src` the same as
+before (19 / 70 / 2). The bun suite was not run (no bun on GB4).
+
+Not explained: a paste logged as `paste ok` that the user did not see land.
 
 ## Developing on GB4
 

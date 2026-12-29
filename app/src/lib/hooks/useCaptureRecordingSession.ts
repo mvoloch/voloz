@@ -94,6 +94,12 @@ interface AutoRefine {
   context: unknown;
 }
 
+/** What travels with one recording from its start to its upload. */
+interface RecordingTag {
+  context: unknown;
+  options: RecordingOptions;
+}
+
 /** How a recording is uploaded; defaults to a plain dictation. */
 export interface RecordingOptions {
   /**
@@ -143,6 +149,12 @@ export interface UseCaptureRecordingSessionOptions {
    * use meanwhile.
    */
   warmMicrophone?: boolean;
+  /**
+   * A recording ended, or its start failed. Called at that moment, not after
+   * a render: a stop followed at once by a new start is a single render, in
+   * which ``isRecording`` never looks false.
+   */
+  onRecordingOver?: () => void;
 }
 
 export interface UseCaptureRecordingSessionResult {
@@ -152,6 +164,11 @@ export interface UseCaptureRecordingSessionResult {
   /** What a click on the error pill copies, when not the message itself. */
   errorCopyText: string | null;
   isRecording: boolean;
+  /**
+   * Whether ``startRecording`` would start one now. Unlike ``isRecording``,
+   * right even between two renders.
+   */
+  canStart: () => boolean;
   /** The microphone's level analyser while recording (for the pill's level meter). */
   recordingLevel: AnalyserNode | null;
   /**
@@ -211,13 +228,21 @@ export function useCaptureRecordingSession(
     });
   }
 
-  // Mutation callbacks close over stale pillState otherwise.
+  // What the pill was last set to, ahead of the render that shows it.
   const pillStateRef = useRef<CapturePillState>('hidden');
-  pillStateRef.current = pillState;
-  // An upload or refine moving on may repaint the pill, except over a newer
-  // recording or a notice still being read.
-  const mayRepaintPill = () =>
-    pillStateRef.current !== 'recording' && pillStateRef.current !== 'error';
+  // Whether a recording is in progress or starting; from useAudioRecording.
+  const isActiveRef = useRef<() => boolean>(() => false);
+
+  // The one way to change the pill, other than starting a recording. The
+  // pill belongs to the recording in progress: whatever an earlier one still
+  // has to say (too short, uploaded, failed, time to hide) must not paint
+  // over it, or the microphone stays open behind a hidden pill.
+  const paintPill = useCallback((state: Exclude<CapturePillState, 'recording'>): boolean => {
+    if (isActiveRef.current()) return false;
+    pillStateRef.current = state;
+    setPillState(state);
+    return true;
+  }, []);
 
   const onCaptureCreatedRef = useRef(options.onCaptureCreated);
   onCaptureCreatedRef.current = options.onCaptureCreated;
@@ -227,12 +252,6 @@ export function useCaptureRecordingSession(
 
   const getCommandSelectionRef = useRef(options.getCommandSelection);
   getCommandSelectionRef.current = options.getCommandSelection;
-
-  // Context and options of the recording in progress; moved into the
-  // upload's variables when it stops, so they follow that capture through
-  // transcribe and refine.
-  const contextRef = useRef<unknown>(undefined);
-  const recordingOptionsRef = useRef<RecordingOptions>({});
 
   const clearRestTimer = useCallback(() => {
     if (restTimerRef.current !== null) {
@@ -248,52 +267,62 @@ export function useCaptureRecordingSession(
     }
   }, []);
 
+  // An upload or refine moving on, except over a notice still being read.
+  const paintProgress = useCallback(
+    (state: 'transcribing' | 'refining') => {
+      if (pillStateRef.current === 'error') return;
+      if (paintPill(state)) clearRestTimer();
+    },
+    [paintPill, clearRestTimer],
+  );
+
   const scheduleHidePill = useCallback(() => {
+    if (!paintPill('completed')) return;
     clearRestTimer();
-    setPillState('completed');
     // Two-hop timer: show the green "Done" pill for COMPLETED_DWELL_MS,
     // then hand off to the existing rest-fade before unmounting.
     restTimerRef.current = window.setTimeout(() => {
-      setPillState('rest');
+      paintPill('rest');
       restTimerRef.current = window.setTimeout(() => {
-        setPillState('hidden');
+        paintPill('hidden');
         restTimerRef.current = null;
       }, REST_FADE_MS);
     }, COMPLETED_DWELL_MS);
-  }, [clearRestTimer]);
+  }, [paintPill, clearRestTimer]);
 
   const showError = useCallback(
     (message: string, durationMs: number = ERROR_PILL_VISIBLE_MS, copyText?: string) => {
+      if (!paintPill('error')) {
+        dictationLog('pill: notice of an earlier dictation not shown, recording');
+        return;
+      }
       clearRestTimer();
       clearErrorTimer();
       startCueRef.current?.reset();
       setErrorMessage(message || 'Something went wrong');
       setErrorCopyText(copyText ?? null);
-      setPillState('error');
       errorTimerRef.current = window.setTimeout(() => {
-        setPillState('hidden');
+        paintPill('hidden');
         setErrorMessage(null);
         setErrorCopyText(null);
         errorTimerRef.current = null;
       }, durationMs);
     },
-    [clearRestTimer, clearErrorTimer],
+    [paintPill, clearRestTimer, clearErrorTimer],
   );
 
   const showNotice = useCallback(
-    (message: string, copyText?: string) => {
-      if (pillStateRef.current === 'recording') return;
-      showError(message, ERROR_PILL_VISIBLE_MS, copyText);
-    },
+    (message: string, copyText?: string) =>
+      showError(message, ERROR_PILL_VISIBLE_MS, copyText),
     [showError],
   );
 
   const dismissError = useCallback(() => {
     clearErrorTimer();
-    setPillState('hidden');
+    paintPill('hidden');
     setErrorMessage(null);
     setErrorCopyText(null);
-  }, [clearErrorTimer]);
+  }, [paintPill, clearErrorTimer]);
 
   useEffect(
     () => () => {
@@ -340,8 +369,6 @@ export function useCaptureRecordingSession(
           auto.context,
         );
       }
-      // A newer recording owns the pill; don't paint an old error over it.
-      if (pillStateRef.current === 'recording') return;
       // A provider rate limit (Groq's free tier) is expected and passes: say
       // so briefly instead of showing the provider's error body.
       if ((err as { status?: number }).status === 429) {
@@ -372,7 +399,6 @@ export function useCaptureRecordingSession(
     },
     onError: (err: Error & { status?: number }) => {
       dictationLog(`voice command failed: status ${err.status ?? 'none'}`);
-      if (pillStateRef.current === 'recording') return;
       showError(
         err.status === 409
           ? pillT('captures.pill.commandNoLlm')
@@ -415,18 +441,16 @@ export function useCaptureRecordingSession(
       onCaptureCreatedRef.current?.(capture);
       if (capture.source === 'command') {
         if (!capture.transcript_raw?.trim()) {
-          if (pillStateRef.current !== 'recording') {
-            showError(pillT('captures.pill.commandEmpty'), BRIEF_NOTICE_MS);
-          }
+          showError(pillT('captures.pill.commandEmpty'), BRIEF_NOTICE_MS);
           return;
         }
-        if (mayRepaintPill()) setPillState('refining');
+        paintProgress('refining');
         commandMutation.mutate({ capture, context });
         return;
       }
       // Nothing heard: skip the refine — there is nothing to polish or paste.
       if (capture.auto_refine && capture.transcript_raw?.trim()) {
-        if (mayRepaintPill()) setPillState('refining');
+        paintProgress('refining');
         refineMutation.mutate({ captureId: capture.id, auto: { capture, context } });
       } else {
         if (pillStateRef.current === 'transcribing') scheduleHidePill();
@@ -441,8 +465,6 @@ export function useCaptureRecordingSession(
     },
     onError: (err: Error) => {
       dictationLog(`upload failed: ${failureNote(err)}`);
-      // A newer recording owns the pill; don't paint an old error over it.
-      if (pillStateRef.current === 'recording') return;
       // The speech-to-text provider's rate limit (Groq's free tier): say so
       // briefly instead of showing the provider's error body.
       if ((err as { status?: number }).status === 429) {
@@ -470,6 +492,8 @@ export function useCaptureRecordingSession(
 
   const {
     isRecording,
+    isActive,
+    canStart,
     duration,
     startRecording: beginAudioRecording,
     stopRecording,
@@ -482,7 +506,9 @@ export function useCaptureRecordingSession(
     keepMicWarmMs: options.warmMicrophone ? MIC_WARM_MS : 0,
     log: dictationLog,
     onAudioFlowing: () => startCueRef.current?.flowing(),
+    onStartFailed: () => options.onRecordingOver?.(),
     onRecordingEnded: (_reason, recordedDuration) => {
+      options.onRecordingOver?.();
       startCueRef.current?.reset();
       // Leave "Recording" as soon as the recorder stops: the audio still has
       // to be converted, and the timer must not look like it is running.
@@ -491,14 +517,13 @@ export function useCaptureRecordingSession(
         (recordedDuration ?? 0) >= MIN_RECORDING_DURATION_S
       ) {
         setFrozenElapsedMs(Math.round((recordedDuration ?? 0) * 1000));
-        setPillState('transcribing');
+        paintProgress('transcribing');
       }
     },
-    onRecordingComplete: (blob, recordedDuration, reason = 'stopped') => {
-      const context = contextRef.current;
-      const recordingOptions = recordingOptionsRef.current;
-      contextRef.current = undefined;
-      recordingOptionsRef.current = {};
+    // The next recording may have started already (a quick re-press): this
+    // one's context and options come with it, in its tag.
+    onRecordingComplete: (blob, recordedDuration, reason = 'stopped', tag) => {
+      const { context, options: recordingOptions } = tag as RecordingTag;
       const stoppedByItself = reason !== 'stopped';
       // Trigger-happy tap: nothing worth transcribing. Surface it as a
       // transient pill so the user sees their recording was recognised and
@@ -510,8 +535,9 @@ export function useCaptureRecordingSession(
         );
         return;
       }
-      setFrozenElapsedMs(Math.round((recordedDuration ?? 0) * 1000));
-      setPillState('transcribing');
+      if (paintPill('transcribing')) {
+        setFrozenElapsedMs(Math.round((recordedDuration ?? 0) * 1000));
+      }
       const extension = blob.type.includes('wav')
         ? 'wav'
         : blob.type.includes('webm')
@@ -535,6 +561,8 @@ export function useCaptureRecordingSession(
     },
   });
 
+  isActiveRef.current = isActive;
+
   useEffect(() => {
     if (recordError) {
       showError(recordError);
@@ -543,13 +571,11 @@ export function useCaptureRecordingSession(
 
   const startRecording = useCallback(
     (context?: unknown, options: RecordingOptions = {}) => {
-      if (isRecording) {
+      if (!canStart()) {
         dictationLog('start ignored: already recording');
         return;
       }
       dictationLog(`recording requested (${options.source ?? 'dictation'})`);
-      contextRef.current = context;
-      recordingOptionsRef.current = options;
       clearRestTimer();
       // A notice still on screen (e.g. "too short" from a quick tap) would
       // otherwise fire its hide timer mid-recording and tuck the pill away
@@ -557,14 +583,16 @@ export function useCaptureRecordingSession(
       clearErrorTimer();
       setErrorMessage(null);
       setFrozenElapsedMs(0);
+      pillStateRef.current = 'recording';
       setPillState('recording');
       startCueRef.current?.begin(isMicWarm());
-      beginAudioRecording();
+      const tag: RecordingTag = { context, options };
+      beginAudioRecording(tag);
       // Open the remote STT/LLM connections while the user is still speaking,
       // so the upload after release doesn't pay the TLS handshake. Never awaited.
       apiClient.warmupCapture().catch(() => {});
     },
-    [isRecording, beginAudioRecording, clearRestTimer, clearErrorTimer],
+    [canStart, beginAudioRecording, clearRestTimer, clearErrorTimer],
   );
 
   const toggleRecording = useCallback(() => {
@@ -598,6 +626,7 @@ export function useCaptureRecordingSession(
     errorMessage,
     errorCopyText,
     isRecording,
+    canStart,
     recordingLevel,
     // Only meaningful while the pill says "Recording".
     startCue: pillState === 'recording' ? startCue : null,

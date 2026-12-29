@@ -102,6 +102,13 @@ export function DictateWindow() {
     };
   }, []);
 
+  // Whether the recording in progress was stopped by a chord. A recording
+  // that ends otherwise (the pill's stop button, Esc, the length cap, the
+  // microphone going away or never opening) may leave a hands-free toggle
+  // active in the Rust hotkey matcher, which then ignores push-to-talk until
+  // the toggle chord is pressed again — so ``onRecordingOver`` resets it.
+  const chordStoppedRef = useRef(false);
+
   // The snapshot of the focused UI element at chord-start, shipped over from
   // Rust on the ``dictate:start`` payload, rides along with that recording
   // as its context and comes back with its final text. A chord pressed
@@ -113,6 +120,9 @@ export function DictateWindow() {
   const session = useCaptureRecordingSession({
     // Chord dictations come in bursts: keep the microphone open in between.
     warmMicrophone: true,
+    onRecordingOver: () => {
+      if (!chordStoppedRef.current) invoke('reset_hotkey_state').catch(() => {});
+    },
     getCommandSelection: (context) => commandSelection(context as DictationContext),
     onFinalText: async (text, _capture, allowAutoPaste, context) => {
       const focus = (context as DictationContext | null | undefined)?.focus ?? null;
@@ -175,18 +185,7 @@ export function DictateWindow() {
   const sessionRef = useRef(session);
   sessionRef.current = session;
 
-  // Whether the recording in progress was stopped by a chord. A recording
-  // that ends otherwise (the pill's stop button, Esc, the length cap, the
-  // microphone going away) may leave a hands-free toggle active in the Rust
-  // hotkey matcher, which then ignores push-to-talk until the toggle chord
-  // is pressed again — so reset it.
-  const chordStoppedRef = useRef(false);
-  const wasRecordingRef = useRef(false);
   useEffect(() => {
-    if (wasRecordingRef.current && !session.isRecording && !chordStoppedRef.current) {
-      invoke('reset_hotkey_state').catch(() => {});
-    }
-    wasRecordingRef.current = session.isRecording;
     // Rust's global key hook stops a recording dictation on Esc.
     invoke('set_dictation_recording', { recording: session.isRecording }).catch(() => {});
   }, [session.isRecording]);
@@ -206,7 +205,10 @@ export function DictateWindow() {
       listen<DictateStartPayload>('dictate:start', (event) => {
         dictationLog(`dictate:start received (${event.payload?.mode ?? 'dictation'})`);
         chordStoppedRef.current = false;
-        if (sessionRef.current.isRecording) return;
+        if (!sessionRef.current.canStart()) {
+          dictationLog('start ignored: already recording');
+          return;
+        }
         setHandsFree(event.payload?.hands_free === true);
         const focus = event.payload?.focus ?? null;
         const command = event.payload?.mode === 'command';
@@ -229,7 +231,7 @@ export function DictateWindow() {
       listen<DictateStopPayload | null>('dictate:stop', (event) => {
         dictationLog(`dictate:stop received (${event.payload?.source ?? 'chord'})`);
         // Not a chord release: the chord state it may leave in keytap (a
-        // toggle still on, keys it thinks are held) is reset above.
+        // toggle still on, keys it thinks are held) is reset when it ends.
         chordStoppedRef.current = !event.payload?.source;
         // A command chord just released: copy the selection now (once the
         // keys are up), while the instruction is being transcribed.

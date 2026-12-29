@@ -56,6 +56,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 /** One recording: its samples and whether it was cancelled. */
 interface Take {
   mic: MicTake | null;
+  /** What the caller passed to ``startRecording``. */
+  tag: unknown;
   startedAt: number | null;
   duration?: number;
   cancelled: boolean;
@@ -78,13 +80,23 @@ interface UseAudioRecordingOptions {
    * The recorded audio. ``reason`` says how the recording ended: ``stopped``
    * by a request, or by itself (``device-ended``: the microphone went away;
    * ``error``: the recorder failed). It is delivered in every case.
+   * ``tag`` is what this recording's ``startRecording`` was given: the audio
+   * can arrive after the next recording has started, so nothing about "the
+   * recording in progress" describes it.
    */
-  onRecordingComplete?: (blob: Blob, duration?: number, reason?: RecordingEndReason) => void;
+  onRecordingComplete?: (
+    blob: Blob,
+    duration?: number,
+    reason?: RecordingEndReason,
+    tag?: unknown,
+  ) => void;
   /**
    * The recording ended and ``isRecording`` is now false; its audio follows
    * through ``onRecordingComplete`` once converted.
    */
   onRecordingEnded?: (reason: RecordingEndReason, duration?: number) => void;
+  /** A start that never became a recording: the microphone failed or was given up. */
+  onStartFailed?: () => void;
   /**
    * Sound is flowing into this recording: its first block arrived (at once
    * for a warm microphone). Not called for a start that was given up or
@@ -101,6 +113,7 @@ export function useAudioRecording({
   keepMicWarmMs = 0,
   onRecordingComplete,
   onRecordingEnded,
+  onStartFailed,
   onAudioFlowing,
   log,
 }: UseAudioRecordingOptions = {}) {
@@ -129,6 +142,8 @@ export function useAudioRecording({
   onCompleteRef.current = onRecordingComplete;
   const onEndedRef = useRef(onRecordingEnded);
   onEndedRef.current = onRecordingEnded;
+  const onStartFailedRef = useRef(onStartFailed);
+  onStartFailedRef.current = onStartFailed;
   const onFlowingRef = useRef(onAudioFlowing);
   onFlowingRef.current = onAudioFlowing;
   const logRef = useRef(log);
@@ -149,14 +164,43 @@ export function useAudioRecording({
     }
   }, []);
 
-  const startRecording = useCallback(async () => {
+  // Both read what is happening now. ``isRecording`` is what the last render
+  // saw, and a stop and the next start can arrive between two renders.
+
+  /** A recording is in progress, or its microphone is still opening. */
+  const isActive = useCallback(
+    () => startingRef.current || (lifecycleRef.current !== null && !lifecycleRef.current.ended),
+    [],
+  );
+
+  /**
+   * Whether ``startRecording`` would start one: nothing is active, or the
+   * microphone is still opening for a start that was already stopped, which
+   * the new start takes over.
+   */
+  const canStart = useCallback(
+    () =>
+      !isActive() ||
+      (startingRef.current && stopRequestedRef.current && !takeRef.current?.cancelled),
+    [isActive],
+  );
+
+  const startRecording = useCallback(async (tag?: unknown) => {
     const requestedAt = performance.now();
-    if (startingRef.current) return;
-    if (lifecycleRef.current && !lifecycleRef.current.ended) return;
+    if (!canStart()) return;
+    if (startingRef.current && takeRef.current) {
+      // Pressed again while the microphone opens for a press already let go:
+      // it opens for this one. Applying the held stop would end it.
+      stopRequestedRef.current = false;
+      clearGiveUpTimer();
+      takeRef.current.tag = tag;
+      writeLog('start requested while the microphone is opening: held stop dropped');
+      return;
+    }
     startingRef.current = true;
     stopRequestedRef.current = false;
     const startId = ++startIdRef.current;
-    const take: Take = { mic: null, startedAt: null, cancelled: false };
+    const take: Take = { mic: null, tag, startedAt: null, cancelled: false };
     takeRef.current = take;
     try {
       setError(null);
@@ -246,14 +290,14 @@ export function useAudioRecording({
               takeToWav(mic, wavSampleRate),
               WAV_CONVERSION_TIMEOUT_MS,
             );
-            onCompleteRef.current?.(wavBlob, take.duration, reason);
+            onCompleteRef.current?.(wavBlob, take.duration, reason, take.tag);
           } catch (err) {
             console.error('Error converting audio to WAV:', err);
             writeLog(
               `wav resampling failed (${err instanceof Error ? err.message : 'error'}): sending ${mic.sampleRate} Hz`,
             );
             const wavBlob = pcmToWav(concatPcm(mic.blocks), mic.sampleRate);
-            onCompleteRef.current?.(wavBlob, take.duration, reason);
+            onCompleteRef.current?.(wavBlob, take.duration, reason, take.tag);
           }
         },
         log: writeLog,
@@ -309,12 +353,14 @@ export function useAudioRecording({
         setIsRecording(false);
       }
       writeLog(`microphone failed to open: ${err instanceof Error ? err.name : 'error'}`);
+      if (startId === startIdRef.current) onStartFailedRef.current?.();
     }
   }, [
     maxDurationSeconds,
     wavSampleRate,
     keepMicWarmMs,
     platform.metadata.isTauri,
+    canStart,
     clearTimer,
     clearGiveUpTimer,
     writeLog,
@@ -333,6 +379,7 @@ export function useAudioRecording({
           stopRequestedRef.current = false;
           writeLog(`microphone still not open ${START_GIVE_UP_MS / 1000} s after the stop: start given up`);
           setError(i18n.t('common.microphone.accessFailed'));
+          onStartFailedRef.current?.();
         }, START_GIVE_UP_MS);
       }
       return;
@@ -379,12 +426,16 @@ export function useAudioRecording({
     return () => {
       clearTimer();
       clearGiveUpTimer();
+      // A microphone still opening is closed when it opens.
+      startIdRef.current += 1;
       takeRef.current?.mic?.release(0);
     };
   }, [clearTimer, clearGiveUpTimer]);
 
   return {
     isRecording,
+    isActive,
+    canStart,
     duration,
     error,
     analyser,
